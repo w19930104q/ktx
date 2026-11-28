@@ -3,6 +3,7 @@ package ktx.actors
 import com.badlogic.gdx.scenes.scene2d.Actor
 import com.badlogic.gdx.scenes.scene2d.Group
 import com.badlogic.gdx.scenes.scene2d.Stage
+import com.badlogic.gdx.math.Vector2
 
 /**
  * Min value of alpha in libGDX Color instances.
@@ -88,6 +89,68 @@ operator fun Stage.plusAssign(actor: Actor) = addActor(actor)
  */
 operator fun Stage.minusAssign(actor: Actor) {
   root.removeActor(actor)
+}
+
+/**
+ * Replaces [this] actor with [replacement] in the same parent, preserving local position, stage
+ * membership, and z-index. The original actor is removed from the scene graph and its stage is
+ * cleared. Use this when swapping character textures or replacing actors to avoid coordinate jumps.
+ *
+ * Both actors retain the same stage identity: the replacement inherits the stage of the original,
+ * and the original's stage lifecycle ends only when its parent group is deleted.
+ *
+ * Actors attached directly to the stage root (parent == stage.root) are handled correctly --
+ * the replacement is added to the stage root with the same local coordinates.
+ *
+ * @param replacement the actor that will take this actor's place in the hierarchy.
+ * @return the replacement actor (same instance as [replacement]).
+ */
+fun Actor.replaceWith(replacement: Actor): Actor {
+  val oldParent = parent
+  val oldX = x
+  val oldY = y
+  val oldZIndex = zIndex
+
+  remove()
+  replacement.setPosition(oldX, oldY)
+  replacement.zIndex = oldZIndex
+  oldParent?.addActor(replacement)
+
+  return replacement
+}
+
+private val tmpVector = Vector2()
+
+/**
+ * Transfers [this] actor from its current parent into [newParent], preserving world position.
+ * Local coordinates are recalculated so the actor appears at the same screen location after
+ * re-parenting. Useful when reorganizing actor hierarchies without visual jumps.
+ *
+ * If this actor has no current parent, it is simply added to [newParent] at its current position.
+ *
+ * @param newParent the group that will become this actor's new parent.
+ */
+fun Actor.transferTo(newParent: Group) {
+  val currentParent = parent
+  if (currentParent == newParent) return
+
+  val worldPos = if (currentParent != null && stage != null) {
+    localToStageCoordinates(tmpVector.set(0f, 0f))
+  } else {
+    tmpVector.set(x, y)
+  }
+
+  remove()
+  newParent.addActor(this)
+
+  if (newParent.stage != null) {
+    val newLocal = newParent.stageToLocalCoordinates(worldPos)
+    setPosition(newLocal.x, newLocal.y)
+  } else {
+    setPosition(worldPos.x, worldPos.y)
+  }
+
+  tmpVector.set(0f, 0f)
 }
 
 /**

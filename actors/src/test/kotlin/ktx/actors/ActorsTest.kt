@@ -282,4 +282,219 @@ class ActorsTest {
     assertEquals(0f, actor.x, floatTolerance)
     assertEquals(0f, actor.y, floatTolerance)
   }
+
+  @Test
+  fun `should replace actor preserving local position in group`() {
+    val stage = getMockStage()
+    val group = Group()
+    group.setPosition(100f, 200f)
+    stage.addActor(group)
+
+    val heroA = Actor()
+    heroA.setPosition(10f, 20f)
+    group.addActor(heroA)
+
+    val heroB = Actor()
+
+    val result = heroA.replaceWith(heroB)
+
+    assertSame(heroB, result)
+    // Old actor removed from scene graph
+    assertNull(heroA.parent)
+    assertNull(heroA.stage)
+    // New actor inherits local position
+    assertEquals(10f, heroB.x, floatTolerance)
+    assertEquals(20f, heroB.y, floatTolerance)
+    // New actor is in same parent
+    assertSame(group, heroB.parent)
+    // New actor inherits stage
+    assertSame(stage, heroB.stage)
+    // New actor is in group's children
+    assertTrue(heroB in group)
+    assertFalse(heroA in group)
+  }
+
+  @Test
+  fun `should replace actor preserving z-index`() {
+    val group = Group()
+    val heroA = Actor()
+    heroA.zIndex = 5
+    group.addActor(heroA)
+
+    val heroB = Actor()
+    heroA.replaceWith(heroB)
+
+    assertEquals(5, heroB.zIndex)
+  }
+
+  @Test
+  fun `should replace actor on stage root preserving local position`() {
+    val stage = getMockStage()
+    val heroA = Actor()
+    heroA.setPosition(50f, 60f)
+    stage.addActor(heroA)
+
+    val heroB = Actor()
+    heroA.replaceWith(heroB)
+
+    // Local position preserved (stage root is at 0,0, so local == world)
+    assertEquals(50f, heroB.x, floatTolerance)
+    assertEquals(60f, heroB.y, floatTolerance)
+    assertSame(stage.root, heroB.parent)
+    assertSame(stage, heroB.stage)
+    assertNull(heroA.parent)
+    assertNull(heroA.stage)
+  }
+
+  @Test
+  fun `should preserve stage identity across two swaps`() {
+    val stage = getMockStage()
+    val group = Group()
+    group.setPosition(100f, 100f)
+    stage.addActor(group)
+
+    val heroA = Actor()
+    heroA.setPosition(30f, 40f)
+    group.addActor(heroA)
+
+    // First swap: heroA -> heroB
+    val heroB = Actor()
+    heroA.replaceWith(heroB)
+    assertSame(stage, heroB.stage)
+    assertSame(group, heroB.parent)
+    assertEquals(30f, heroB.x, floatTolerance)
+    assertEquals(40f, heroB.y, floatTolerance)
+
+    // Move the group after first swap
+    group.setPosition(300f, 400f)
+    // heroB local coords unchanged
+    assertEquals(30f, heroB.x, floatTolerance)
+    assertEquals(40f, heroB.y, floatTolerance)
+
+    // Second swap: heroB -> heroC
+    val heroC = Actor()
+    heroB.replaceWith(heroC)
+    // Stage identity preserved across both swaps
+    assertSame(stage, heroC.stage)
+    assertSame(group, heroC.parent)
+    // Local position preserved (not affected by group movement)
+    assertEquals(30f, heroC.x, floatTolerance)
+    assertEquals(40f, heroC.y, floatTolerance)
+    // heroB is now detached
+    assertNull(heroB.parent)
+    assertNull(heroB.stage)
+  }
+
+  @Test
+  fun `should end world coordinate lifecycle only when parent group is deleted`() {
+    val stage = getMockStage()
+    val group = Group()
+    group.setPosition(100f, 100f)
+    stage.addActor(group)
+
+    val heroA = Actor()
+    heroA.setPosition(10f, 20f)
+    group.addActor(heroA)
+
+    // Swap: heroA replaced but heroA stage ends, heroB lives on
+    val heroB = Actor()
+    heroA.replaceWith(heroB)
+
+    // heroA's world coordinate lifecycle is ended (no stage, no parent)
+    assertNull(heroA.stage)
+    assertNull(heroA.parent)
+
+    // heroB still has valid world coordinates via group and stage
+    assertNotNull(heroB.stage)
+    assertEquals(stage, heroB.stage)
+    assertNotNull(heroB.parent)
+    assertEquals(group, heroB.parent)
+
+    // Now delete parent group - this ends heroB's world coordinate lifecycle
+    group.remove()
+    assertNull(heroB.stage)
+    assertNull(heroB.parent)
+    // heroB local coords still intact but no longer in scene graph
+    assertEquals(10f, heroB.x, floatTolerance)
+    assertEquals(20f, heroB.y, floatTolerance)
+  }
+
+  @Test
+  fun `should transfer actor between groups preserving world position`() {
+    val stage = getMockStage()
+    val group1 = Group()
+    group1.setPosition(100f, 200f)
+    stage.addActor(group1)
+
+    val group2 = Group()
+    group2.setPosition(500f, 600f)
+    stage.addActor(group2)
+
+    val actor = Actor()
+    actor.setPosition(10f, 20f)
+    group1.addActor(actor)
+
+    // World position: (100+10, 200+20) = (110, 220)
+    actor.transferTo(group2)
+
+    // Actor is now in group2
+    assertSame(group2, actor.parent)
+    // Local position recalculated for group2: (110-500, 220-600) = (-390, -380)
+    assertEquals(-390f, actor.x, floatTolerance)
+    assertEquals(-380f, actor.y, floatTolerance)
+  }
+
+  @Test
+  fun `should transfer actor between groups when groups share same stage`() {
+    val stage = getMockStage()
+    val group1 = Group()
+    group1.setPosition(0f, 0f)
+    stage.addActor(group1)
+
+    val group2 = Group()
+    group2.setPosition(200f, 300f)
+    stage.addActor(group2)
+
+    val actor = Actor()
+    actor.setPosition(50f, 50f)
+    group1.addActor(actor)
+
+    // World position: (50, 50) from group1
+    actor.transferTo(group2)
+
+    // World position preserved: local = (50-200, 50-300) = (-150, -250)
+    assertEquals(-150f, actor.x, floatTolerance)
+    assertEquals(-250f, actor.y, floatTolerance)
+    assertSame(group2, actor.parent)
+    assertSame(stage, actor.stage)
+  }
+
+  @Test
+  fun `should transfer actor with no current parent`() {
+    val group = Group()
+    val actor = Actor()
+    actor.setPosition(42f, 84f)
+    // No parent, not on stage
+
+    actor.transferTo(group)
+
+    assertSame(group, actor.parent)
+    assertEquals(42f, actor.x, floatTolerance)
+    assertEquals(84f, actor.y, floatTolerance)
+  }
+
+  @Test
+  fun `should not change anything when transferring to same parent`() {
+    val group = Group()
+    val actor = Actor()
+    actor.setPosition(10f, 20f)
+    group.addActor(actor)
+
+    actor.transferTo(group)
+
+    assertSame(group, actor.parent)
+    assertEquals(10f, actor.x, floatTolerance)
+    assertEquals(20f, actor.y, floatTolerance)
+  }
+
 }
