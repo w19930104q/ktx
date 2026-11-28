@@ -285,7 +285,8 @@ class AssetStorage(
    */
   @OptIn(ExperimentalCoroutinesApi::class)
   fun <T> getOrNull(identifier: Identifier<T>): T? {
-    val asset = assets[identifier]
+    val resolved = resolveIdentifier(identifier)
+    val asset = assets[resolved]
     @Suppress("UNCHECKED_CAST", "EXPERIMENTAL_API_USAGE") // Avoids runBlocking call.
     return if (asset == null || !asset.reference.isCompleted) null else asset.reference.getCompleted() as T
   }
@@ -367,9 +368,10 @@ class AssetStorage(
    * See also [get] and [getOrNull] for synchronous alternatives.
    */
   fun <T> getAsync(identifier: Identifier<T>): Deferred<T> {
-    val asset = assets[identifier]
+    val resolved = resolveIdentifier(identifier)
+    val asset = assets[resolved]
     @Suppress("UNCHECKED_CAST")
-    return if (asset != null) asset.reference as Deferred<T> else getMissingAssetAsync(identifier)
+    return if (asset != null) asset.reference as Deferred<T> else getMissingAssetAsync(resolved as Identifier<T>)
   }
 
   private fun <T> getMissingAssetAsync(identifier: Identifier<T>): Deferred<T> =
@@ -405,7 +407,10 @@ class AssetStorage(
    * also report as loaded, but trying to obtain their instance will cause rethrowing of that
    * exception, forcing the user to handle it.
    */
-  fun isLoaded(identifier: Identifier<*>): Boolean = assets[identifier]?.reference?.isCompleted ?: false
+  fun isLoaded(identifier: Identifier<*>): Boolean {
+    val resolved = resolveIdentifier(identifier)
+    return assets[resolved]?.reference?.isCompleted ?: false
+  }
 
   /**
    * Checks whether an asset in the selected [path] and [T] type is currently managed by the storage.
@@ -423,7 +428,7 @@ class AssetStorage(
    * Checks whether an asset identified by [identifier] is currently managed by the storage.
    * This will return true for assets that are currently being loaded or
    */
-  operator fun contains(identifier: Identifier<*>): Boolean = identifier in assets
+  operator fun contains(identifier: Identifier<*>): Boolean = resolveIdentifier(identifier) in assets
 
   /**
    * Adds a fully loaded [asset] to the storage. Allows to avoid loading the asset with the [AssetStorage]
@@ -1092,7 +1097,8 @@ class AssetStorage(
    */
   suspend fun unload(identifier: Identifier<*>): Boolean =
     lock.withLock {
-      val root = assets[identifier]
+      val resolvedIdentifier = resolveIdentifier(identifier)
+      val root = assets[resolvedIdentifier]
       if (root == null) {
         // Asset is absent in the storage. Returning false - unsuccessful unload:
         false
@@ -1225,7 +1231,7 @@ class AssetStorage(
    * scheduling the asset for loading with [load], [loadAsync] or [loadSync],
    * and the amount of times the asset was referenced as a dependency of other assets.
    */
-  fun getReferenceCount(identifier: Identifier<*>): Int = assets[identifier]?.referenceCount ?: 0
+  fun getReferenceCount(identifier: Identifier<*>): Int = assets[resolveIdentifier(identifier)]?.referenceCount ?: 0
 
   /**
    * Returns a copy of the list of dependencies of the asset under [path] with [T] type.
@@ -1244,7 +1250,7 @@ class AssetStorage(
    * If the asset is not loaded or has no dependencies, an empty list is returned.
    */
   fun getDependencies(identifier: Identifier<*>): List<Identifier<*>> {
-    val dependencies = assets[identifier]?.dependencies
+    val dependencies = assets[resolveIdentifier(identifier)]?.dependencies
     return dependencies?.map { it.identifier } ?: emptyList()
   }
 
@@ -1268,6 +1274,25 @@ class AssetStorage(
    * on the asset loaders.
    */
   fun getAssetIdentifiers(path: String): List<Identifier<*>> = pathToIdentifiers[path] ?: emptyList()
+
+  /**
+   * Resolves an [Identifier] that was created from a path-only lookup (with [Identifier.paramsIdentity] of `0`)
+   * to the actual [Identifier] stored in [assets], which may have a non-zero [Identifier.paramsIdentity] if the
+   * asset was loaded with [AssetLoaderParameters].
+   *
+   * Returns the resolved [Identifier] if found, or the original [identifier] if no match exists.
+   * If multiple identifiers match the path and type, returns the first one found.
+   */
+  private fun <T> resolveIdentifier(identifier: Identifier<T>): Identifier<*> {
+    if (identifier.paramsIdentity != 0) return identifier
+    val candidates = pathToIdentifiers[identifier.path] ?: return identifier
+    for (candidate in candidates) {
+      if (candidate.type == identifier.type && candidate in assets) {
+        return candidate
+      }
+    }
+    return identifier
+  }
 
   /**
    * Creates a deep copy of the internal asset storage. Returns an [AssetStorageSnapshot]
@@ -1418,6 +1443,16 @@ data class Identifier<T>(
   val path: String,
   /** [Class] of the asset specified during loading. */
   val type: Class<T>,
+  /**
+   * Identity of the [AssetLoaderParameters] used during loading. Defaults to `0` when no parameters
+   * were specified. Non-zero values distinguish assets loaded with different [AssetLoaderParameters]
+   * instances for the same path and type.
+   *
+   * Two [Identifier]s with the same [path] and [type] but different [paramsIdentity] represent
+   * independent assets. This allows e.g. loading the same texture with different filter settings
+   * without the second request silently receiving the first request's cached result.
+   */
+  val paramsIdentity: Int = 0,
 ) {
   /**
    * Converts this [Identifier] to an [AssetDescriptor] that describes the asset and its loading data.
@@ -1455,7 +1490,20 @@ data class Identifier<T>(
  * will be used to resolve the file using [AssetStorage.fileResolver]. If a [FileHandle] of a different type
  * is required, use [AssetDescriptor] for loading instead.
  */
-fun <T> AssetDescriptor<T>.toIdentifier(): Identifier<T> = Identifier(fileName, type)
+fun <T> AssetDescriptor<T>.toIdentifier(): Identifier<T> =
+  Identifier(fileName, type, paramsIdentity = params.paramsIdentity())
+
+/**
+ * Returns an identity integer for the given [AssetLoaderParameters] instance.
+ * Returns `0` for `null` parameters. Uses [System.identityHashCode] for non-null
+ * parameters, falling back to `1` in the extremely unlikely case that
+ * [System.identityHashCode] returns `0` for a non-null object.
+ */
+internal fun AssetLoaderParameters<*>?.paramsIdentity(): Int {
+  if (this == null) return 0
+  val hash = System.identityHashCode(this)
+  return if (hash == 0) 1 else hash
+}
 
 /**
  * Stores a copy of state of an [AssetStorage]. For debugging purposes.

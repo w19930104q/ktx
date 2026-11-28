@@ -2376,4 +2376,176 @@ class AssetStorageTest : AsyncTest() {
       output,
     )
   }
+
+  @Test
+  fun `should deduplicate loads with same parameters instance`() {
+    // Given:
+    val storage = AssetStorage(useDefaultLoaders = false)
+    storage.setLoader { FakeSyncLoader() }
+    val path = "asset.texture"
+    val params = FakeParameters()
+
+    // When: loading twice with the same params instance:
+    val first = runBlocking { storage.load<FakeAsset>(path, params) }
+    val second = runBlocking { storage.load<FakeAsset>(path, params) }
+
+    // Then: both should return the same asset instance and ref count should be 2:
+    assertSame(first, second)
+    assertEquals(2, storage.getReferenceCount<FakeAsset>(path))
+    assertTrue(storage.isLoaded<FakeAsset>(path))
+  }
+
+  @Test
+  fun `should create separate assets for loads with different parameters instances`() {
+    // Given:
+    val storage = AssetStorage(useDefaultLoaders = false)
+    storage.setLoader { FakeSyncLoader() }
+    val path = "asset.texture"
+    val paramsA = FakeParameters()
+    val paramsB = FakeParameters()
+
+    // When: loading with different params instances:
+    val first = runBlocking { storage.load<FakeAsset>(path, paramsA) }
+    val second = runBlocking { storage.load<FakeAsset>(path, paramsB) }
+
+    // Then: should return different asset instances:
+    assertNotSame(first, second)
+    assertEquals(1, storage.getReferenceCount(storage.getAssetDescriptor(path, paramsA).toIdentifier()))
+    assertEquals(1, storage.getReferenceCount(storage.getAssetDescriptor(path, paramsB).toIdentifier()))
+  }
+
+  @Test
+  fun `should resolve path-only lookup after loading with parameters`() {
+    // Given:
+    val storage = AssetStorage(useDefaultLoaders = false)
+    storage.setLoader { FakeSyncLoader() }
+    val path = "asset.texture"
+    val params = FakeParameters()
+
+    // When: loading with params, then looking up by path only:
+    val loaded = runBlocking { storage.load<FakeAsset>(path, params) }
+    val found = storage.getOrNull<FakeAsset>(path)
+
+    // Then: path-only lookup should resolve to the params-loaded asset:
+    assertSame(loaded, found)
+    assertTrue(storage.contains<FakeAsset>(path))
+    assertTrue(storage.isLoaded<FakeAsset>(path))
+    assertEquals(1, storage.getReferenceCount<FakeAsset>(path))
+  }
+
+  @Test
+  fun `should handle concurrent loads with different params and cancel one`() {
+    // Given:
+    val storage = AssetStorage(useDefaultLoaders = false)
+    val loadingStartedA = CompletableFuture<Boolean>()
+    val loadingStartedB = CompletableFuture<Boolean>()
+    val proceedA = CompletableFuture<Boolean>()
+    val proceedB = CompletableFuture<Boolean>()
+
+    storage.setLoader {
+      object : FakeSyncLoader(
+        onLoad = { asset ->
+          // Signal which params triggered this loader:
+          if (!loadingStartedA.isDone) {
+            loadingStartedA.complete(true)
+            proceedA.join()
+          } else {
+            loadingStartedB.complete(true)
+            proceedB.join()
+          }
+        },
+      ) {}
+    }
+
+    val path = "asset.texture"
+    val paramsLinear = FakeParameters()
+    val paramsNearest = FakeParameters()
+
+    lateinit var assetA: FakeAsset
+    lateinit var assetB: FakeAsset
+    lateinit var exceptionB: Throwable
+    val bFinished = CompletableFuture<Boolean>()
+
+    // When: launching two concurrent loads with different params:
+    KtxAsync.launch {
+      assetA = storage.load(path, paramsLinear)
+    }
+    KtxAsync.launch {
+      try {
+        assetB = storage.load(path, paramsNearest)
+      } catch (e: Throwable) {
+        exceptionB = e
+      }
+      bFinished.complete(true)
+    }
+
+    // Wait until both loads have started (both have created their Asset entries):
+    loadingStartedA.join()
+    // At this point A has started, B should also get its own Asset entry
+    // since params differ. Let A proceed:
+    proceedA.complete(true)
+
+    // Now cancel B before it finishes loading:
+    runBlocking {
+      storage.unload(storage.getAssetDescriptor(path, paramsNearest).toIdentifier())
+    }
+    proceedB.complete(true)
+    bFinished.join()
+
+    // Then:
+    // Asset A should be loaded:
+    assertTrue(storage.isLoaded<FakeAsset>(path))
+    val descriptorA = storage.getAssetDescriptor(path, paramsLinear)
+    assertEquals(1, storage.getReferenceCount(descriptorA.toIdentifier()))
+
+    // Asset B should have been unloaded (cancelled):
+    val descriptorB = storage.getAssetDescriptor(path, paramsNearest)
+    assertEquals(0, storage.getReferenceCount(descriptorB.toIdentifier()))
+    assertTrue(exceptionB is UnloadedAssetException)
+  }
+
+  @Test
+  fun `should have independent reference counts for same path with different params`() {
+    // Given:
+    val storage = AssetStorage(useDefaultLoaders = false)
+    storage.setLoader { FakeSyncLoader() }
+    val path = "asset.texture"
+    val paramsA = FakeParameters()
+    val paramsB = FakeParameters()
+
+    // When:
+    val first = runBlocking { storage.load<FakeAsset>(path, paramsA) }
+    val second = runBlocking { storage.load<FakeAsset>(path, paramsB) }
+
+    // Then: each has independent ref count of 1:
+    val idA = storage.getAssetDescriptor(path, paramsA).toIdentifier()
+    val idB = storage.getAssetDescriptor(path, paramsB).toIdentifier()
+    assertEquals(1, storage.getReferenceCount(idA))
+    assertEquals(1, storage.getReferenceCount(idB))
+
+    // When: unloading only A:
+    runBlocking { storage.unload(idA) }
+
+    // Then: A is gone, B still present:
+    assertEquals(0, storage.getReferenceCount(idA))
+    assertEquals(1, storage.getReferenceCount(idB))
+    assertTrue(storage.isLoaded(idB))
+    assertSame(second, storage[idB])
+  }
+
+  @Test
+  fun `should differentiate assets by path, type, and params identity`() {
+    // Given:
+    val storage = AssetStorage(useDefaultLoaders = false)
+
+    // When:
+    runBlocking { storage.add("path", "no-params") }
+    val paramsId = storage.getAssetDescriptor("path", FakeParameters()).toIdentifier()
+    runBlocking { storage.add(paramsId.toAssetDescriptor(), FakeAsset()) }
+
+    // Then: both assets with same path+type but different paramsIdentity coexist:
+    val identifiers = storage.getAssetIdentifiers("path")
+    assertEquals(2, identifiers.size)
+    assertNotSame(storage.get<String>("path"), storage[paramsId])
+  }
 }
