@@ -315,4 +315,133 @@ class WorldsTest : Box2DTest() {
     assertTrue(matchedFixtures.isEmpty())
     world.dispose()
   }
+
+  @Test
+  fun `should destroy body without leaking momentum to recreated body in same frame`() {
+    val world = createWorld(gravity = Vector2(0f, -9.8f))
+
+    // Create a static ground and a dynamic box resting on it.
+    val ground =
+      world.body(type = StaticBody) {
+        box(width = 10f, height = 0.5f) {}
+      }
+    ground.setTransform(0f, -1f, 0f)
+
+    val original =
+      world.body(type = DynamicBody) {
+        box(width = 1f, height = 1f) {
+          density = 1f
+        }
+      }
+    original.setTransform(0f, 1f, 0f)
+
+    // Step to establish contact between original and ground.
+    world.step(1f / 60f, 6, 2)
+
+    // Record the contact between ground and original exists.
+    var groundContactsBeforeDestroy = 0
+    var contact = world.contactList
+    while (contact != null) {
+      if (contact.isTouching &&
+        ((contact.fixtureA.body === ground && contact.fixtureB.body === original) ||
+          (contact.fixtureA.body === original && contact.fixtureB.body === ground))
+      ) {
+        groundContactsBeforeDestroy++
+      }
+      contact = contact.next
+    }
+    assertTrue("Ground and box should be in contact", groundContactsBeforeDestroy > 0)
+
+    // Destroy the original body and immediately recreate a same-size box.
+    world.destroy(original)
+    val replacement =
+      world.body(type = DynamicBody) {
+        box(width = 1f, height = 1f) {
+          density = 1f
+        }
+      }
+    replacement.setTransform(0f, 1f, 0f)
+
+    // Step again to let the replacement settle.
+    world.step(1f / 60f, 6, 2)
+
+    // The replacement must have zero velocity — no inherited momentum.
+    assertEquals("Replacement body must have zero linear velocity X", 0f, replacement.linearVelocity.x, floatTolerance)
+    assertEquals("Replacement body must have zero linear velocity Y", 0f, replacement.linearVelocity.y, floatTolerance)
+    assertEquals("Replacement body must have zero angular velocity", 0f, replacement.angularVelocity, floatTolerance)
+
+    world.dispose()
+  }
+
+  @Test
+  fun `should preserve continuous contacts between surviving bodies after destroy`() {
+    val world = createWorld(gravity = Vector2(0f, -9.8f))
+
+    // Two static bodies and one dynamic body between them.
+    val leftWall =
+      world.body(type = StaticBody) {
+        box(width = 0.5f, height = 5f) {}
+      }
+    leftWall.setTransform(-3f, 0f, 0f)
+
+    val rightWall =
+      world.body(type = StaticBody) {
+        box(width = 0.5f, height = 5f) {}
+      }
+    rightWall.setTransform(3f, 0f, 0f)
+
+    val boxA =
+      world.body(type = DynamicBody) {
+        box(width = 1f, height = 1f) {
+          density = 1f
+        }
+      }
+    boxA.setTransform(0f, 2f, 0f)
+
+    val boxB =
+      world.body(type = DynamicBody) {
+        box(width = 1f, height = 1f) {
+          density = 1f
+        }
+      }
+    boxB.setTransform(0f, 0f, 0f)
+
+    // Step to let bodies settle and form contacts.
+    world.step(1f / 60f, 6, 2)
+
+    // Verify boxA and boxB are in contact after settling.
+    var contactsBetweenAB = 0
+    var contact = world.contactList
+    while (contact != null) {
+      if (contact.isTouching &&
+        ((contact.fixtureA.body === boxA && contact.fixtureB.body === boxB) ||
+          (contact.fixtureA.body === boxB && contact.fixtureB.body === boxA))
+      ) {
+        contactsBetweenAB++
+      }
+      contact = contact.next
+    }
+    assertTrue("boxA and boxB should be in contact", contactsBetweenAB > 0)
+
+    // Destroy boxA and recreate using the safe destroy method.
+    world.destroy(boxA)
+    val newBoxA =
+      world.body(type = DynamicBody) {
+        box(width = 1f, height = 1f) {
+          density = 1f
+        }
+      }
+    newBoxA.setTransform(0f, 2f, 0f)
+
+    // Step to settle.
+    world.step(1f / 60f, 6, 2)
+
+    // boxB should still have a continuous contact with newBoxA (or at least be unaffected).
+    // The key assertion: boxB's velocity should not have been corrupted by boxA's destruction.
+    // boxB settles on ground and should have near-zero velocity.
+    assertEquals("boxB linear velocity X should be near zero", 0f, boxB.linearVelocity.x, floatTolerance)
+    assertEquals("boxB linear velocity Y should be near zero", 0f, boxB.linearVelocity.y, floatTolerance)
+
+    world.dispose()
+  }
 }

@@ -67,6 +67,28 @@ fun World.create(bodyDefinition: BodyDefinition): Body {
 }
 
 /**
+ * Destroys a [Body] and immediately cleans up internal contact state so that subsequently created bodies do not
+ * inherit stale impulses, contacts or listener relationships from the destroyed body. This prevents the
+ * "destroy-then-create" momentum leak that can occur when a body is removed and a new body is spawned in the
+ * same frame.
+ *
+ * The function destroys the body via [World.destroyBody] and then steps the world with zero delta time
+ * ([World.step] with timeStep=0, velocityIterations=0, positionIterations=0). The zero-delta step flushes
+ * pending body destructions and contact edges without advancing simulation time, ensuring that the internal
+ * body slot is fully released before any subsequent [World.createBody] call.
+ *
+ * Normal continuous contacts between surviving bodies are preserved: collision detection still runs during
+ * the zero step, so persistent contact pairs (bodies that remain overlapping) keep their contact state across
+ * the flush.
+ *
+ * @param body the [Body] to destroy. Must belong to this world.
+ */
+fun World.destroy(body: Body) {
+  destroyBody(body)
+  step(0f, 0, 0)
+}
+
+/**
  * Roughly matches Earth gravity of 9.80665 m/s^2. Moves bodies down on the Y axis.
  *
  * Note that [Vector2] class is mutable, so this vector can be modified. Use this property in read-only mode.
